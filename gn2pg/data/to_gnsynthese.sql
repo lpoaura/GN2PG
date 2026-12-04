@@ -474,14 +474,11 @@ DECLARE
     the_id_actor INTEGER;
 BEGIN
     RAISE DEBUG '_actor_role %' , _actor_role;
+
     IF _actor_role ->> 'type_role' = 'organism' THEN
-	INSERT INTO utilisateurs.bib_organismes (uuid_organisme , nom_organisme
-	    , email_organisme , additional_data)
-	    VALUES ((_actor_role ->> 'uuid_actor')::UUID , _actor_role #>>
-		'{identity,organism_name}' , _actor_role ->> 'email' ,
-		jsonb_build_object('source' , _source , 'module' , 'gn2pg'))
-        ON CONFLICT (uuid_organisme)
-            DO NOTHING;
+	RAISE DEBUG '<fct_c_get_or_create_actors_in_usershub> type_role: %' ,
+	    _actor_role ->> 'type_role';
+        -- Vérifier si l'organisme existe déjà (par uuid_organisme ou nom_organisme)
         SELECT
             id_organisme
         INTO
@@ -489,17 +486,52 @@ BEGIN
         FROM
             utilisateurs.bib_organismes
         WHERE
-            uuid_organisme = (_actor_role ->> 'uuid_actor')::UUID;
+            uuid_organisme = (_actor_role ->> 'uuid_actor')::UUID
+            OR nom_organisme = _actor_role #>> '{identity,organism_name}';
+
+        RAISE DEBUG '<fct_c_get_or_create_actors_in_usershub> the_id_actor
+	    check1 %' , the_id_actor;
+        -- Si l'organisme n'existe pas, l'insérer
+        IF the_id_actor IS NULL THEN
+	    INSERT INTO utilisateurs.bib_organismes (uuid_organisme ,
+		nom_organisme , email_organisme , additional_data)
+		VALUES ((_actor_role ->> 'uuid_actor')::UUID , _actor_role #>>
+		    '{identity,organism_name}' , _actor_role ->> 'email' ,
+		    jsonb_build_object('source' , _source , 'module' ,
+		    'gn2pg'))
+            ON CONFLICT
+                DO NOTHING;
+            -- Cas où un autre processus a inséré entre la vérification et l'INSERT
+            -- Récupérer l'ID après insertion
+            SELECT
+                id_organisme
+            INTO
+                the_id_actor
+            FROM
+                utilisateurs.bib_organismes
+            WHERE
+                uuid_organisme = (_actor_role ->> 'uuid_actor')::UUID;
+            RAISE DEBUG '<fct_c_get_or_create_actors_in_usershub> the_id_actor
+		check2 %' , the_id_actor;
+        END IF;
+        -- Vérifier que l'organisme n'est pas exclu des métadonnées
+        IF the_id_actor IS NOT NULL THEN
+            SELECT
+                id_organisme
+            INTO
+                the_id_actor
+            FROM
+                utilisateurs.bib_organismes
+            WHERE
+                id_organisme = the_id_actor
+		AND coalesce((additional_data ->>
+		    'exclude_from_metadata')::BOOLEAN , FALSE) IS NOT TRUE;
+        END IF;
+
     ELSIF _actor_role ->> 'type_role' = 'role' THEN
-	INSERT INTO utilisateurs.t_roles (uuid_role , nom_role , prenom_role ,
-	    email , champs_addi)
-	    VALUES ((_actor_role ->> 'uuid_actor')::UUID , _actor_role #>>
-		'{identity,first_name}' , _actor_role #>>
-		'{identity,last_name}' , NULL , jsonb_build_object('source' ,
-		_source , 'module' , 'gn2pg' , 'gn2pg_data' ,
-		jsonb_build_object('email' , _actor_role ->> 'email')))
-        ON CONFLICT (uuid_role)
-            DO NOTHING;
+	RAISE DEBUG '<fct_c_get_or_create_actors_in_usershub> type_role: %' ,
+	    _actor_role ->> 'type_role';
+        -- Vérifier si le rôle existe déjà (par uuid_role ou email)
         SELECT
             id_role
         INTO
@@ -507,10 +539,39 @@ BEGIN
         FROM
             utilisateurs.t_roles
         WHERE
-            uuid_role = (_actor_role ->> 'uuid_actor')::UUID;
+            uuid_role = (_actor_role ->> 'uuid_actor')::UUID
+            OR email = _actor_role ->> 'email';
+        RAISE DEBUG '<fct_c_get_or_create_actors_in_usershub> the_id_actor
+	    check1 %' , the_id_actor;
+        -- Si le rôle n'existe pas, l'insérer
+        IF the_id_actor IS NULL THEN
+	    INSERT INTO utilisateurs.t_roles (uuid_role , nom_role ,
+		prenom_role , email , champs_addi)
+		VALUES ((_actor_role ->> 'uuid_actor')::UUID , _actor_role #>>
+		    '{identity,first_name}' , _actor_role #>>
+		    '{identity,last_name}' , _actor_role ->> 'email' ,
+		    jsonb_build_object('source' , _source , 'module' , 'gn2pg'
+		    , 'gn2pg_data' , jsonb_build_object('email' , _actor_role
+		    ->> 'email')))
+            ON CONFLICT
+                DO NOTHING;
+            -- Cas où un autre processus a inséré entre la vérification et l'INSERT
+            -- Récupérer l'ID après insertion
+            SELECT
+                id_role
+            INTO
+                the_id_actor
+            FROM
+                utilisateurs.t_roles
+            WHERE
+                uuid_role = (_actor_role ->> 'uuid_actor')::UUID;
+            RAISE DEBUG '<fct_c_get_or_create_actors_in_usershub> the_id_actor
+		check1 %' , the_id_actor;
+        END IF;
     END IF;
+    RAISE DEBUG '<fct_c_get_or_create_actors_in_usershub> final %' , the_id_actor;
     RETURN the_id_actor;
-END
+END;
 $$;
 
 CREATE OR REPLACE FUNCTION gn2pg_import.fct_c_insert_dataset_actor (_id_dataset
@@ -520,11 +581,22 @@ CREATE OR REPLACE FUNCTION gn2pg_import.fct_c_insert_dataset_actor (_id_dataset
     AS $$
 DECLARE
     i RECORD;
+    id_actor INT;
 BEGIN
     FOR i IN (
         SELECT
-            jsonb_array_elements(_actor_roles) item)
+            jsonb_array_elements(_actor_roles) AS item)
         LOOP
+            -- Récupérer l'ID de l'acteur pour l'item courant
+            SELECT
+            INTO
+                id_actor gn2pg_import.fct_c_get_or_create_actors_in_usershub (i.item , _source);
+            -- Si id_actor est NULL, on passe à l'itération suivante
+            RAISE DEBUG '<fct_c_insert_dataset_actor> id_actor %' , id_actor;
+            IF id_actor IS NULL THEN
+                CONTINUE;
+            END IF;
+            -- Traitement selon le type_role
             IF i.item ->> 'type_role' = 'organism' THEN
 		INSERT INTO gn_meta.cor_dataset_actor (id_dataset , id_organism
 		    , id_nomenclature_actor_role)
@@ -546,7 +618,6 @@ BEGIN
                 ON CONFLICT
                     DO NOTHING;
             END IF;
-
         END LOOP;
 END
 $$;
@@ -558,12 +629,23 @@ CREATE OR REPLACE FUNCTION gn2pg_import.fct_c_insert_af_actors (_id_af INTEGER
     AS $$
 DECLARE
     i RECORD;
+    id_actor INT;
 BEGIN
     RAISE DEBUG '_id_af %' , _id_af::INT;
+
     FOR i IN (
         SELECT
             jsonb_array_elements(_actor_roles) item)
         LOOP
+            -- Récupérer l'ID de l'acteur pour l'item courant
+            SELECT
+            INTO
+                id_actor gn2pg_import.fct_c_get_or_create_actors_in_usershub (i.item , _source);
+            -- Si id_actor est NULL, on passe à l'itération suivante
+            IF id_actor IS NULL THEN
+                CONTINUE;
+            END IF;
+
             IF i.item ->> 'type_role' = 'organism' THEN
 		INSERT INTO gn_meta.cor_acquisition_framework_actor
 		    (id_acquisition_framework , id_organism ,
@@ -725,6 +807,7 @@ CREATE OR REPLACE FUNCTION
     AS $func$
 DECLARE
     the_dataset_id INT;
+    has_col_id_nomenclature_dataset_objectif BOOL;
 BEGIN
     IF NOT EXISTS (
         SELECT
@@ -737,10 +820,9 @@ BEGIN
 	id_acquisition_framework , dataset_name , dataset_shortname ,
 	dataset_desc , marine_domain , terrestrial_domain ,
 	id_nomenclature_source_status , id_nomenclature_resource_type ,
-	id_nomenclature_dataset_objectif , id_nomenclature_data_origin ,
-	id_nomenclature_collecting_method , id_nomenclature_data_type ,
-        -- , additional_data
-        keywords , meta_create_date , meta_update_date)
+	id_nomenclature_data_origin , id_nomenclature_collecting_method ,
+	id_nomenclature_data_type , keywords , meta_create_date ,
+	meta_update_date)
     SELECT
         (_ds_data #>> '{uuid}')::UUID
         , _id_af
@@ -753,8 +835,6 @@ BEGIN
 	    #>> '{source_status}'))::INT
 	, (gn2pg_import.fct_c_get_id_nomenclature ('RESOURCE_TYP' , _ds_data
 	    #>> '{resource_type}'))::INT
-	, (gn2pg_import.fct_c_get_id_nomenclature ('JDD_OBJECTIFS' , _ds_data
-	    #>> '{dataset_objectif}'))::INT
 	, (gn2pg_import.fct_c_get_id_nomenclature ('DS_PUBLIQUE' , _ds_data #>>
 	    '{data_origin}'))::INT
 	, (gn2pg_import.fct_c_get_id_nomenclature ('METHO_RECUEIL' , _ds_data
@@ -784,6 +864,31 @@ BEGIN
 	    additional_data = jsonb_set(jsonb_set(additional_data , '{source}'
 		, TO_JSONB (_source) , TRUE) , '{module}' , '"gn2pg"'::JSONB ,
 		TRUE)
+        WHERE
+            id_dataset = the_dataset_id;
+    END IF;
+    -- Vérifier si la colonne id_nomenclature_dataset_objectif existe dans
+    -- gn_meta.t_datasets
+    SELECT
+        EXISTS (
+            SELECT
+                1
+            FROM
+                information_schema.columns
+            WHERE
+                table_schema = 'gn_meta'
+                AND table_name = 't_datasets'
+                AND column_name = 'id_nomenclature_dataset_objectif')
+    INTO
+        has_col_id_nomenclature_dataset_objectif;
+    -- Si la colonne existe, faire la mise à jour
+    IF has_col_id_nomenclature_dataset_objectif AND _ds_data ? 'dataset_objectif' THEN
+        UPDATE
+            gn_meta.t_datasets
+        SET
+	    id_nomenclature_dataset_objectif =
+		(gn2pg_import.fct_c_get_id_nomenclature ('JDD_OBJECTIFS' ,
+		_ds_data #>> '{dataset_objectif}'))::INT
         WHERE
             id_dataset = the_dataset_id;
     END IF;
@@ -937,7 +1042,7 @@ DECLARE
     the_additional_data JSONB;
     the_meta_validation_date TIMESTAMP;
 BEGIN
-    RAISE DEBUG '<gn2pg_import.fct_tri_c_upsert_data_to_geonature > NEW: %' , NEW;
+    RAISE DEBUG '<gn2pg_import.fct_tri_c_upsert_data_to_geonature > NEW: %' , new;
     SELECT
         NEW.uuid
     INTO
