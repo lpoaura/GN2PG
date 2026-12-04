@@ -120,14 +120,21 @@ class DownloadGn:
             From a Queue, get the progress, increase it and log it
             """
             progress = 0
+            total_len = 0
             try:
                 while True:
                     response = queue.get()
                     if response in ("DONE", "EXIT"):
                         break
+
+                    # Get total data to import from the first batch
+                    if progress == 0:
+                        total_len = response["total_len"]
+
                     progress += response["len_items"]
                     # self.api_count_items = response["total_len"]
-                    perc_progress = round(progress / response["total_len"] * 100, 2)
+                    # perc_progress = round(progress / response["total_len"] * 100, 2)
+                    perc_progress = round(progress / total_len * 100, 2)
 
                     # if store:
                     #     self.data_count_upserts = progress
@@ -144,7 +151,7 @@ class DownloadGn:
                                 "action": msg,
                                 "item_count": response["len_items"],
                                 "progress": progress,
-                                "total": response["total_len"],
+                                "total": total_len,
                                 "percentage": perc_progress,
                                 "source": self._config.name,
                                 "controler": self._api_instance.controler,
