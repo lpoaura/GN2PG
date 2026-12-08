@@ -465,6 +465,39 @@ BEGIN
 END
 $$;
 
+CREATE OR REPLACE FUNCTION gn2pg_import.fct_c_insert_ds_objectives (_id_ds
+    INTEGER , _objectives JSONB)
+    RETURNS VOID
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+    i RECORD;
+    _id_nomenclature INT;
+BEGIN
+    RAISE DEBUG '_id_ds %, objectives %' , _id_ds::INT , _objectives;
+
+    FOR i IN (
+        SELECT
+            jsonb_array_elements_text(_objectives) AS item)
+        LOOP
+            SELECT
+                n.id_nomenclature
+            INTO
+                _id_nomenclature
+            FROM
+                ref_nomenclatures.t_nomenclatures n
+            WHERE
+                n.id_type = ref_nomenclatures.get_id_nomenclature_type ('JDD_OBJECTIFS')
+                AND n.cd_nomenclature = i.item;
+
+            INSERT INTO gn_meta.cor_dataset_objectif (id_dataset , id_nomenclature_objectif)
+                VALUES (_id_ds , _id_nomenclature)
+            ON CONFLICT
+                DO NOTHING;
+        END LOOP;
+END
+$$;
+
 CREATE OR REPLACE FUNCTION gn2pg_import.fct_c_get_or_create_actors_in_usershub
     (_actor_role JSONB , _source CHARACTER VARYING)
     RETURNS INTEGER
@@ -807,7 +840,7 @@ CREATE OR REPLACE FUNCTION
     AS $func$
 DECLARE
     the_dataset_id INT;
-    has_col_id_nomenclature_dataset_objectif BOOL;
+    the_objectives JSONB;
 BEGIN
     IF NOT EXISTS (
         SELECT
@@ -817,12 +850,12 @@ BEGIN
         WHERE
             unique_dataset_id = (_ds_data #>> '{uuid}')::UUID) THEN
     INSERT INTO gn_meta.t_datasets (unique_dataset_id ,
-	id_acquisition_framework , dataset_name , dataset_shortname ,
-	dataset_desc , marine_domain , terrestrial_domain ,
-	id_nomenclature_source_status , id_nomenclature_resource_type ,
-	id_nomenclature_data_origin , id_nomenclature_collecting_method ,
-	id_nomenclature_data_type , keywords , meta_create_date ,
-	meta_update_date)
+        id_acquisition_framework , dataset_name , dataset_shortname ,
+        dataset_desc , marine_domain , terrestrial_domain ,
+        id_nomenclature_source_status , id_nomenclature_resource_type ,
+        id_nomenclature_data_origin , id_nomenclature_collecting_method ,
+        id_nomenclature_data_type , keywords , meta_create_date ,
+        meta_update_date)
     SELECT
         (_ds_data #>> '{uuid}')::UUID
         , _id_af
@@ -831,16 +864,16 @@ BEGIN
         , coalesce((_ds_data #>> '{desc}')::VARCHAR , '...')
         , coalesce((_ds_data #>> '{marine_domain}')::BOOL , FALSE)
         , coalesce((_ds_data #>> '{terrestrial_domain}')::BOOL , FALSE)
-	, (gn2pg_import.fct_c_get_id_nomenclature ('STATUT_SOURCE' , _ds_data
-	    #>> '{source_status}'))::INT
-	, (gn2pg_import.fct_c_get_id_nomenclature ('RESOURCE_TYP' , _ds_data
-	    #>> '{resource_type}'))::INT
-	, (gn2pg_import.fct_c_get_id_nomenclature ('DS_PUBLIQUE' , _ds_data #>>
-	    '{data_origin}'))::INT
-	, (gn2pg_import.fct_c_get_id_nomenclature ('METHO_RECUEIL' , _ds_data
-	    #>> '{collecting_method}'))::INT
-	, (gn2pg_import.fct_c_get_id_nomenclature ('DATA_TYP' , _ds_data #>>
-	    '{data_type}'))::INT
+        , (gn2pg_import.fct_c_get_id_nomenclature ('STATUT_SOURCE' , _ds_data
+            #>> '{source_status}'))::INT
+        , (gn2pg_import.fct_c_get_id_nomenclature ('RESOURCE_TYP' , _ds_data
+            #>> '{resource_type}'))::INT
+        , (gn2pg_import.fct_c_get_id_nomenclature ('DS_PUBLIQUE' , _ds_data #>>
+            '{data_origin}'))::INT
+        , (gn2pg_import.fct_c_get_id_nomenclature ('METHO_RECUEIL' , _ds_data
+            #>> '{collecting_method}'))::INT
+        , (gn2pg_import.fct_c_get_id_nomenclature ('DATA_TYP' , _ds_data #>>
+            '{data_type}'))::INT
         , (_ds_data #>> '{keywords}')::VARCHAR
         , now()
         , now()
@@ -848,6 +881,11 @@ BEGIN
         id_dataset
     INTO
         the_dataset_id;
+
+    /* Manage dataset objectives */
+    the_objectives := coalesce(_ds_data -> 'objectives' , '[]'::JSONB);
+    RAISE NOTICE 'Objectifs JDD reçus : %', the_objectives;
+    PERFORM gn2pg_import.fct_c_insert_ds_objectives (the_dataset_id , the_objectives);
 
     PERFORM
 	gn2pg_import.fct_c_insert_dataset_actor (the_dataset_id , _ds_data ->
@@ -864,31 +902,6 @@ BEGIN
 	    additional_data = jsonb_set(jsonb_set(additional_data , '{source}'
 		, TO_JSONB (_source) , TRUE) , '{module}' , '"gn2pg"'::JSONB ,
 		TRUE)
-        WHERE
-            id_dataset = the_dataset_id;
-    END IF;
-    -- Vérifier si la colonne id_nomenclature_dataset_objectif existe dans
-    -- gn_meta.t_datasets
-    SELECT
-        EXISTS (
-            SELECT
-                1
-            FROM
-                information_schema.columns
-            WHERE
-                table_schema = 'gn_meta'
-                AND table_name = 't_datasets'
-                AND column_name = 'id_nomenclature_dataset_objectif')
-    INTO
-        has_col_id_nomenclature_dataset_objectif;
-    -- Si la colonne existe, faire la mise à jour
-    IF has_col_id_nomenclature_dataset_objectif AND _ds_data ? 'dataset_objectif' THEN
-        UPDATE
-            gn_meta.t_datasets
-        SET
-	    id_nomenclature_dataset_objectif =
-		(gn2pg_import.fct_c_get_id_nomenclature ('JDD_OBJECTIFS' ,
-		_ds_data #>> '{dataset_objectif}'))::INT
         WHERE
             id_dataset = the_dataset_id;
     END IF;
