@@ -1,6 +1,6 @@
 /*
 
- Export basique mettant à dispo les données de synthèse avec le cd_nomenclature 
+ Export basique mettant à dispo les données de synthèse avec le cd_nomenclature
  ET les métadonnées détaillées imbriquées dans chaque donnée
  */
 BEGIN;
@@ -201,6 +201,18 @@ WITH af_actors AS (
 	JOIN ref_nomenclatures.t_nomenclatures tn ON
 	    cda.id_nomenclature_actor_role = tn.id_nomenclature
 )
+
+, ds_objectives AS (
+    SELECT
+        cdo.id_dataset
+        , array_agg(DISTINCT t_nomenclatures.cd_nomenclature) AS objectives
+    FROM
+        gn_meta.cor_dataset_objectif cdo
+        LEFT JOIN ref_nomenclatures.t_nomenclatures ON
+            cdo.id_nomenclature_objectif = t_nomenclatures.id_nomenclature
+    GROUP BY
+        cdo.id_dataset
+)
 , ds_protocols AS (
     SELECT
         cdp.id_dataset
@@ -249,8 +261,8 @@ WITH af_actors AS (
             , ds_protocols.protocols
             , 'data_origin'
             , ndo.cd_nomenclature
-            , 'dataset_objectif'
-            , ndso.cd_nomenclature
+            , 'objectives'
+            , ds_objectives.objectives
             , 'resource_type'
             , nrt.cd_nomenclature
             , 'source_status'
@@ -271,8 +283,7 @@ WITH af_actors AS (
 	    tds.id_nomenclature_collecting_method = ncm.id_nomenclature
 	LEFT JOIN ref_nomenclatures.t_nomenclatures ndo ON
 	    tds.id_nomenclature_data_origin = ndo.id_nomenclature
-	LEFT JOIN ref_nomenclatures.t_nomenclatures ndso ON
-	    tds.id_nomenclature_dataset_objectif = ndso.id_nomenclature
+        LEFT JOIN ds_objectives ON ds_objectives.id_dataset = tds.id_dataset
 	LEFT JOIN ref_nomenclatures.t_nomenclatures nrt ON
 	    tds.id_nomenclature_resource_type = nrt.id_nomenclature
 	LEFT JOIN ref_nomenclatures.t_nomenclatures nss ON
@@ -287,7 +298,7 @@ WITH af_actors AS (
         , ndt.cd_nomenclature
         , ncm.cd_nomenclature
         , ndo.cd_nomenclature
-        , ndso.cd_nomenclature
+        , ds_objectives.objectives
         , nrt.cd_nomenclature
         , nss.cd_nomenclature
         , ds_protocols.protocols
