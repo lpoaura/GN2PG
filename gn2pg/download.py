@@ -29,6 +29,8 @@ from gn2pg.check_conf import Gn2PgSourceConf
 from gn2pg.store_postgresql import StorePostgresql
 from gn2pg.utils import XferStatus
 
+from zoneinfo import ZoneInfo
+
 # from gn2pg.logger import logger
 
 logger = logging.getLogger(__name__)
@@ -79,8 +81,14 @@ class DownloadGn:
         # Init import log
         self.import_log_id = self._backend.import_log(
             controler=self._api_instance.controler,
-            values={"xfer_status": self.xfer_status, "xfer_start_ts": datetime.now()},
+            values={"xfer_status": self.xfer_status, "xfer_start_ts": self._now()},
         )
+
+    def _now(self) -> datetime:
+        """Current time expressed in the source timezone, as a naive datetime."""
+        tz = self._config.timezone
+        now = datetime.now(ZoneInfo(tz)) if tz else datetime.now()
+        return now.replace(tzinfo=None)
 
     @property
     def version(self) -> str:
@@ -247,7 +255,7 @@ class DownloadGn:
         """Store data into Database"""
         # Bound the full export before making any request so that new data
         # arriving during offset pagination cannot extend the result set.
-        until = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        until = self._now().strftime("%Y-%m-%d %H:%M:%S")
 
         if self._config.data_type in (
             "metadata_only",
@@ -457,7 +465,7 @@ class DownloadGn:
         # Freeze the upper end of the incremental window before making any
         # export request. All offset pages therefore address the same bounded
         # period, even when the source keeps receiving new observations.
-        until = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        until = self._now().strftime("%Y-%m-%d %H:%M:%S")
 
         if actions is None:
             actions = ["I", "U"]
@@ -475,7 +483,6 @@ class DownloadGn:
                 )
                 self.store()
                 return
-
         # A separated metadata refresh must finish before observation upserts.
 
         params.update(self._config.query_strings)
@@ -497,14 +504,13 @@ class DownloadGn:
         self._backend.import_log(
             controler=self._api_instance.controler,
             values={
-                "xfer_end_ts": datetime.now(),
+                "xfer_end_ts": self._now(),
                 "api_count_items": self.api_count_items,
                 "api_count_errors": self.api_count_errors,
                 "data_count_upserts": self.data_count_upserts,
                 "data_count_delete": self.data_count_delete,
                 "data_count_errors": self.data_count_errors,
                 "metadata_count_upserts": self.metadata_count_upserts,
-                "metadata_count_errors": self.metadata_count_errors,
                 "xfer_status": self.xfer_status,
                 "comment": self.xfer_comment,
             },

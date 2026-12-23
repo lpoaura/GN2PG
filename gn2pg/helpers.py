@@ -5,6 +5,7 @@
 import importlib.resources
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -16,6 +17,7 @@ from typing import Optional
 from requests.exceptions import InvalidSchema
 
 from gn2pg import _
+from gn2pg.check_conf import is_valid_timezone
 from gn2pg.download import Data
 from gn2pg.env import CONFDIR
 
@@ -27,13 +29,53 @@ sh_col = BColors()
 
 logger = logging.getLogger(__name__)
 
+# Matches the commented example line of the template: # timezone = "..."
+_TIMEZONE_LINE = re.compile(r"^#\s*timezone\s*=.*$", re.MULTILINE)
 
-def init(file: str) -> None:
+
+def ask_timezone() -> Optional[str]:
+    """Ask the source timezone. Return None to keep the default (local time)."""
+    while True:
+        answer = input(
+            _(
+                "Source database timezone (IANA name, e.g. Europe/Paris; "
+                "empty = local time of this machine) : "
+            )
+        ).strip()
+        if not answer:
+            return None
+        if is_valid_timezone(answer):
+            return answer
+        print(_("Unknown timezone '%s', please try again.") % answer)
+
+
+def set_timezone(toml_path: str, timezone: str) -> bool:
+    """Uncomment and set the timezone parameter in a generated config file.
+
+    Returns:
+        bool: True if the line was found and replaced.
+    """
+    path = Path(toml_path)
+    content = path.read_text(encoding="utf-8")
+    new_content, count = _TIMEZONE_LINE.subn(f'timezone = "{timezone}"', content, count=1)
+    if count == 0:
+        logger.warning(_("Timezone line not found in %s, add it manually"), toml_path)
+        return False
+    path.write_text(new_content, encoding="utf-8")
+    return True
+
+
+def init(file: str, timezone: Optional[str] = None) -> None:
     """Init config file from template
 
     Args:
         file (str): The name of the configuration file to create.
+        timezone (str, optional): Source timezone. If None and the session is
+            interactive, the user is asked.
     """
+    if timezone is not None and not is_valid_timezone(timezone):
+        logger.critical(_("Unknown timezone '%s'"), timezone)
+        sys.exit(1)
 
     # Get the path to the template file
     toml_src = importlib.resources.files(  # pylint: disable=too-many-function-args
@@ -42,12 +84,11 @@ def init(file: str) -> None:
         "data", "gn2pgconfig.toml"
     )
 
+    CONFDIR.mkdir(parents=True, exist_ok=True)
     toml_dst = str(CONFDIR / file)
 
     # Check if the destination file already exists
     if Path(toml_dst).is_file():
-        CONFDIR.mkdir(exist_ok=True)
-        logger.info(_("Conf directory %s created"), str(CONFDIR))
         logger.warning(_("%s file already exists"), toml_dst)
 
         overwrite = input(
@@ -70,6 +111,13 @@ def init(file: str) -> None:
         {"destination": toml_dst, "source": toml_src},
     )
     shutil.copyfile(toml_src, toml_dst)
+
+    # Timezone: option given on the command line, else ask when interactive
+    if timezone is None and sys.stdin.isatty():
+        timezone = ask_timezone()
+    if timezone:
+        set_timezone(toml_dst, timezone)
+
     edit_config(toml_dst)
     sys.exit(0)
 

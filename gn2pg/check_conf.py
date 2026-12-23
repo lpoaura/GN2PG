@@ -19,6 +19,8 @@ from gn2pg.utils import coalesce_in_dict, simplify
 
 from .env import CONFDIR
 
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
 logger = logging.getLogger(__name__)
 
 
@@ -37,6 +39,14 @@ class IncorrectParameter(Gn2PgConfException):
 _ConfType: TypeAlias = Dict[str, Any]
 
 _SENSITIVE_SOURCE_FIELDS = ("user_name", "user_password", "url")
+
+def is_valid_timezone(name: str) -> bool:
+    """Return True if name is a known IANA timezone (e.g. "Europe/Paris")."""
+    try:
+        ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        return False
+    return True
 
 
 def _obfuscate_sensitive_source_values(error: SchemaError, config: _ConfType) -> str:
@@ -81,6 +91,7 @@ _CONF_SCHEMA = Schema(
                 Optional("data_type"): str,
                 Optional("last_action_date"): str,
                 Optional("query_strings"): dict,
+                Optional("timezone"): str,
             }
         ],
         Optional("tuning"): {
@@ -126,7 +137,7 @@ class Source:
     enable: bool = True
     last_action_date: TypeOptional[str] = None
     query_strings: dict = field(default_factory=dict)
-
+    timezone: TypeOptional[str] = None
 
 @dataclass
 class Tuning:
@@ -164,12 +175,18 @@ class Gn2PgSourceConf:
                 query_strings=coalesce_in_dict(config["source"][source], "query_strings", {}),
                 data_export_id=config["source"][source].get("data_export_id"),
                 metadata_export_id=config["source"][source].get("metadata_export_id"),
+                timezone=config["source"][source].get("timezone"),
                 enable=(
                     True
                     if "enable" not in config["source"][source]
                     else config["source"][source]["enable"]
                 ),
             )
+            if self._source.timezone and not is_valid_timezone(self._source.timezone):
+                raise IncorrectParameter(
+                    _("Unknown timezone '%(tz)s' for source %(source)s")
+                    % {"tz": self._source.timezone, "source": self._source.name}
+                )
 
             # Database config
             self._db = Db(
@@ -381,6 +398,11 @@ class Gn2PgSourceConf:
             int: The number of computing threads
         """
         return self._tuning.nb_threads
+
+    @property
+    def timezone(self) -> TypeOptional[str]:
+        """Return the timezone of the source database (None = local time)."""
+        return self._source.timezone
 
 
 class Gn2PgConf:

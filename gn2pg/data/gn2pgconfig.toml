@@ -34,6 +34,10 @@ data_export_id = 1
 data_type = "synthese_with_metadata"
 # GeoNature ID application (default is 3)
 #id_application = 1
+# Source database timezone (IANA name), used to compute the date bounds of
+# incremental downloads. To find it, run on the source database: SHOW timezone;
+# If not set: local time of the machine running gn2pg.
+# timezone = "Europe/Paris"
 # Additional export API QueryStrings to filter or order data, you can add multiple "orderby" columns by separating column names with ":"
 [source.query_strings]
 orderby = 'id_synthese'

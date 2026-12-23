@@ -101,6 +101,16 @@ def arguments(args):
         help=_("Select and view config file"),
     )
 
+    config_parser.add_argument(
+        "--timezone",
+        type=str,
+        default=None,
+        help=_(
+            "With --init: source database timezone (IANA name, e.g. Europe/Paris) "
+            "written in the generated config file"
+        ),
+    )
+
     # database commands
     db_group = db_parser.add_mutually_exclusive_group(required=True)
     db_group.add_argument(
@@ -270,6 +280,8 @@ def handle_database_commands(args, cfg_ctrl) -> None:
 def handle_config_commands(args) -> None:
     """Handle commands related to 'config'."""
     print(args)
+    if args.timezone and not args.init:
+        logger.warning(_("--timezone is only used together with --init, ignored"))
     if args.init:
         logger.info(_(f"Creating TOML configuration file {args.init}"))
         init(args.init)
