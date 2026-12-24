@@ -84,11 +84,12 @@ def init(file: str, timezone: Optional[str] = None) -> None:
         "data", "gn2pgconfig.toml"
     )
 
-    CONFDIR.mkdir(parents=True, exist_ok=True)
     toml_dst = str(CONFDIR / file)
 
     # Check if the destination file already exists
     if Path(toml_dst).is_file():
+        CONFDIR.mkdir(exist_ok=True)
+        logger.info(_("Conf directory %s created"), str(CONFDIR))
         logger.warning(_("%s file already exists"), toml_dst)
 
         overwrite = input(
